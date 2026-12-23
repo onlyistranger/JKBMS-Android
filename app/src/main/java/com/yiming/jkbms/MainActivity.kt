@@ -1201,11 +1201,12 @@ class MainActivity : ComponentActivity() {
 
     private fun onNotifyBytes(chunk: ByteArray) {
         markBleActivity()
-        for (frame in frameAssembler.append(chunk)) {
-            if (!validateCrc(frame)) {
-                setStatus("收到数据但 CRC 校验失败。")
-                continue
-            }
+        val frames = frameAssembler.append(chunk) { frame ->
+            val valid = validateCrc(frame)
+            if (!valid) setStatus("收到数据但 CRC 校验失败。")
+            valid
+        }
+        for (frame in frames) {
             resetCellRequestState()
             handleFrame(frame)
         }

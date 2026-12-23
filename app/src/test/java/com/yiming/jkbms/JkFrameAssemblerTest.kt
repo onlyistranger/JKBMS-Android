@@ -52,11 +52,26 @@ class JkFrameAssemblerTest {
         val first = validFrame(0x02)
         val second = validFrame(0x03)
 
-        assertEquals(1, assembler.append(first + byteArrayOf(0x55, 0xAA.toByte())).size)
+        assertEquals(1, assembler.append(first + byteArrayOf(0x55, 0xAA.toByte()), ::validCrc).size)
         val output = assembler.append(byteArrayOf(0xEB.toByte(), 0x90.toByte()) + second.copyOfRange(4, second.size))
 
         assertEquals(1, output.size)
         assertArrayEquals(second, output.single())
+    }
+
+    @Test
+    fun resynchronizesAfterAFrameWithAMissingFragment() {
+        val assembler = JkFrameAssembler()
+        val lost = validFrame(0x02)
+        val expected = validFrame(0x03)
+
+        val output = assembler.append(
+            lost.copyOfRange(0, 280) + expected,
+            ::validCrc
+        )
+
+        assertEquals(1, output.size)
+        assertArrayEquals(expected, output.single())
     }
 
     private fun validFrame(type: Int): ByteArray {
@@ -70,5 +85,11 @@ class JkFrameAssemblerTest {
                 it[299] = ((it[299].toInt() and 0xFF) + (it[index].toInt() and 0xFF)).toByte()
             }
         }
+    }
+
+    private fun validCrc(frame: ByteArray): Boolean {
+        var sum = 0
+        for (index in 0 until 299) sum = (sum + (frame[index].toInt() and 0xFF)) and 0xFF
+        return frame[299].toInt() and 0xFF == sum
     }
 }

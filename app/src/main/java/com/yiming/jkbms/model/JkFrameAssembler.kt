@@ -22,7 +22,10 @@ class JkFrameAssembler(
         buffer.clear()
     }
 
-    fun append(chunk: ByteArray): List<ByteArray> {
+    fun append(
+        chunk: ByteArray,
+        isValidFrame: (ByteArray) -> Boolean = { true }
+    ): List<ByteArray> {
         if (chunk.isEmpty()) return emptyList()
         chunk.forEach(buffer::add)
 
@@ -36,7 +39,17 @@ class JkFrameAssembler(
             if (start > 0) buffer.subList(0, start).clear()
             if (buffer.size < frameLength) break
 
-            frames += buffer.subList(0, frameLength).toByteArray()
+            val candidate = buffer.subList(0, frameLength).toByteArray()
+            if (!isValidFrame(candidate)) {
+                /*
+                 * A lost notification can shift the next valid frame into the
+                 * tail of a bad candidate. Drop one byte and search again
+                 * instead of discarding the entire candidate.
+                 */
+                buffer.removeAt(0)
+                continue
+            }
+            frames += candidate
             buffer.subList(0, frameLength).clear()
         }
         return frames
