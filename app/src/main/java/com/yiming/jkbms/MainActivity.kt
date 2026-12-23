@@ -67,6 +67,7 @@ import com.yiming.jkbms.model.BottomTab
 import com.yiming.jkbms.model.ChartMetricSource
 import com.yiming.jkbms.model.GaugeMetricSource
 import com.yiming.jkbms.model.GpsSignalState
+import com.yiming.jkbms.model.JkFrameAssembler
 import com.yiming.jkbms.model.ParsedMetrics
 import com.yiming.jkbms.model.ThemeMode
 import com.yiming.jkbms.model.TrendSample
@@ -112,7 +113,7 @@ class MainActivity : ComponentActivity() {
     private var notifyCharacteristic: BluetoothGattCharacteristic? = null
     private var authenticated = false
     private var currentFrameCounter: Byte = 0
-    private val frameBuffer = mutableListOf<Byte>()
+    private val frameAssembler = JkFrameAssembler()
     @Volatile private var cellRequestInFlight = false
     @Volatile private var cellRequestStartedAtMs = 0L
     private var autoReconnectAddress: String? = null
@@ -995,7 +996,7 @@ class MainActivity : ComponentActivity() {
         automaticReconnectBlocked = false
         autoConnecting = true
         authenticated = false
-        frameBuffer.clear()
+        frameAssembler.clear()
         resetCellRequestState()
         lastRealMetrics = null
         if (!mockChargingSample) latestMetrics = null
@@ -1034,7 +1035,7 @@ class MainActivity : ComponentActivity() {
         runCatching { oldGatt?.close() }
         authenticated = false
         autoConnecting = false
-        frameBuffer.clear()
+        frameAssembler.clear()
         appendChartGap()
         writeCharacteristic = null
         notifyCharacteristic = null
@@ -1086,7 +1087,7 @@ class MainActivity : ComponentActivity() {
                     this@MainActivity.gatt = null
                     writeCharacteristic = null
                     notifyCharacteristic = null
-                    frameBuffer.clear()
+                    frameAssembler.clear()
                     lastRealMetrics = null
                     if (!mockChargingSample) latestMetrics = null
                     viewModel.energyTracker.invalidateBmsContinuity()
@@ -1200,24 +1201,13 @@ class MainActivity : ComponentActivity() {
 
     private fun onNotifyBytes(chunk: ByteArray) {
         markBleActivity()
-        if (chunk.size >= 4 && chunk[0] == 0x55.toByte() && chunk[1] == 0xAA.toByte() &&
-            chunk[2] == 0xEB.toByte() && chunk[3] == 0x90.toByte()
-        ) {
-            frameBuffer.clear()
-        }
-        for (b in chunk) frameBuffer.add(b)
-
-        if (frameBuffer.size >= MIN_FRAME_SIZE) {
-            val frame = frameBuffer.take(MIN_FRAME_SIZE).toByteArray()
-            frameBuffer.clear()
-            resetCellRequestState()
+        for (frame in frameAssembler.append(chunk)) {
             if (!validateCrc(frame)) {
                 setStatus("收到数据但 CRC 校验失败。")
-                return
+                continue
             }
+            resetCellRequestState()
             handleFrame(frame)
-        } else if (frameBuffer.size > MAX_FRAME_SIZE) {
-            frameBuffer.clear()
         }
     }
 
@@ -1896,9 +1886,6 @@ class MainActivity : ComponentActivity() {
         private const val PREF_CHART_SOURCE = "pref_chart_source"
         private const val PREF_SECOND_CHART_SOURCE = "pref_second_chart_source"
         private const val PREF_SECOND_CHART_ENABLED = "pref_second_chart_enabled"
-
-        private const val MIN_FRAME_SIZE = 300
-        private const val MAX_FRAME_SIZE = 420
 
         private const val FRAME_TYPE_SETTINGS = 0x01
         private const val FRAME_TYPE_CELL_INFO = 0x02
