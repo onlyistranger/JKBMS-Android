@@ -8,7 +8,6 @@ import android.app.PendingIntent
 import android.app.Service
 import android.content.Context
 import android.content.Intent
-import android.content.pm.PackageManager
 import android.content.pm.ServiceInfo
 import android.os.Build
 import android.os.Handler
@@ -19,7 +18,7 @@ import androidx.core.app.NotificationCompat
 import androidx.core.content.ContextCompat
 
 /**
- * Keeps the process, BLE polling and GPS callbacks active while the UI is in the background.
+ * Keeps the process and authenticated BMS BLE polling active while the UI is in the background.
  * MainActivity owns the active collection session; this service supplies foreground priority
  * and a partial wake lock for the explicitly enabled background mode.
  */
@@ -80,16 +79,11 @@ class BackgroundCollectionService : Service() {
 
     private fun startForegroundCompat(notification: Notification) {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-            var serviceTypes = ServiceInfo.FOREGROUND_SERVICE_TYPE_LOCATION
-            val hasBluetoothPermission = Build.VERSION.SDK_INT < Build.VERSION_CODES.S ||
-                ContextCompat.checkSelfPermission(
-                    this,
-                    Manifest.permission.BLUETOOTH_CONNECT
-                ) == PackageManager.PERMISSION_GRANTED
-            if (hasBluetoothPermission) {
-                serviceTypes = serviceTypes or ServiceInfo.FOREGROUND_SERVICE_TYPE_CONNECTED_DEVICE
-            }
-            startForeground(NOTIFICATION_ID, notification, serviceTypes)
+            startForeground(
+                NOTIFICATION_ID,
+                notification,
+                ServiceInfo.FOREGROUND_SERVICE_TYPE_CONNECTED_DEVICE
+            )
         } else {
             startForeground(NOTIFICATION_ID, notification)
         }
@@ -98,10 +92,10 @@ class BackgroundCollectionService : Service() {
     private fun createNotificationChannel() {
         val channel = NotificationChannel(
             CHANNEL_ID,
-            "后台能耗采集",
+            "后台 BMS 采集",
             NotificationManager.IMPORTANCE_LOW
         ).apply {
-            description = "保持蓝牙与 GPS 能耗采集持续运行"
+            description = "保持 BMS 蓝牙连接与数据采集持续运行"
             setShowBadge(false)
         }
         getSystemService(NotificationManager::class.java).createNotificationChannel(channel)
@@ -118,7 +112,7 @@ class BackgroundCollectionService : Service() {
         )
         return NotificationCompat.Builder(this, CHANNEL_ID)
             .setSmallIcon(R.drawable.ic_launcher_foreground)
-            .setContentTitle("JKBMS 后台能耗采集")
+            .setContentTitle("JKBMS 后台数据采集")
             .setContentText(status)
             .setContentIntent(openApp)
             .setOngoing(true)
@@ -129,9 +123,9 @@ class BackgroundCollectionService : Service() {
     }
 
     companion object {
-        private const val CHANNEL_ID = "background_energy_collection"
+        private const val CHANNEL_ID = "background_bms_collection"
         private const val NOTIFICATION_ID = 1205
-        private const val DEFAULT_STATUS = "正在保持蓝牙与 GPS 数据采集"
+        private const val DEFAULT_STATUS = "正在保持 BMS 蓝牙连接与数据采集"
         private const val WAKE_LOCK_TIMEOUT_MS = 60 * 60 * 1_000L
         private const val WAKE_LOCK_RENEW_INTERVAL_MS = 30 * 60 * 1_000L
 

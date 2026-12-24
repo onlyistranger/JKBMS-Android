@@ -22,18 +22,11 @@ enum class ThemeMode(val label: String) {
     SYSTEM("跟随系统")
 }
 
-enum class GpsSignalState {
-    OFF,
-    SEARCHING,
-    READY
-}
-
 enum class ChartMetricSource(val label: String, val unit: String) {
     VOLTAGE("电压", "V"),
     CURRENT("电流", "A"),
     POWER("电池功率", "W"),
-    SOC("电池百分比", "%"),
-    SPEED("速度", "km/h")
+    SOC("电池百分比", "%")
 }
 
 data class TrendSample(
@@ -41,42 +34,7 @@ data class TrendSample(
     val voltage: Float? = null,
     val current: Float? = null,
     val power: Float? = null,
-    val soc: Float? = null,
-    val speedKmh: Float? = null
-)
-
-enum class TripMotionState {
-    IDLE,
-    MOVING,
-    PAUSED
-}
-
-data class EnergyTrendPoint(
-    val timestampMs: Long,
-    val kmPerAh: Float
-)
-
-data class EnergyUiState(
-    val isHistorical: Boolean = false,
-    val motionState: TripMotionState = TripMotionState.IDLE,
-    val tripNetAh: Float = 0f,
-    val tripDischargedAh: Float = 0f,
-    val tripRecoveredAh: Float = 0f,
-    val tripDistanceKm: Float = 0f,
-    val tripKmPerAh: Float? = null,
-    val sessionNetAh: Float = 0f,
-    val sessionDischargedAh: Float = 0f,
-    val sessionRecoveredAh: Float = 0f,
-    val sessionDistanceKm: Float = 0f,
-    val sessionKmPerAh: Float? = null,
-    val totalNetAh: Float = 0f,
-    val totalDischargedAh: Float = 0f,
-    val totalRecoveredAh: Float = 0f,
-    val totalDistanceKm: Float = 0f,
-    val totalKmPerAh: Float? = null,
-    val estimatedRangeKm: Float? = null,
-    val remainingAh: Float? = null,
-    val trend: List<EnergyTrendPoint> = emptyList()
+    val soc: Float? = null
 )
 
 data class BleDeviceUi(

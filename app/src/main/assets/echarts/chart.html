@@ -37,13 +37,6 @@
             name: 'p-' + point[0],
             value: [xOf(index), point[1]]
         }));
-        const pieSlices = (payload.pie || []).filter(item => Number(item.value) >= 0);
-        const hasPie = pieSlices.length > 0;
-        const pieTotal = pieSlices.reduce((sum, item) => sum + Number(item.value), 0);
-        const recoverySlice = pieSlices.find(item => item.name === '回收');
-        const recoveryPercent = pieTotal > 0 && recoverySlice
-            ? Number(recoverySlice.value) / pieTotal * 100
-            : 0;
         const finiteData = data.filter(item => item.value[1] !== null && Number.isFinite(Number(item.value[1])));
         const maxPoint = finiteData.reduce(
             (best, item) => !best || item.value[1] > best.value[1] ? item : best,
@@ -102,37 +95,6 @@
             data: data
         };
         const series = [lineSeries];
-        if (hasPie) {
-            const pieData = pieTotal > 0
-                ? pieSlices.map(item => ({
-                    name: item.name,
-                    value: Number(item.value),
-                    itemStyle: { color: item.color }
-                }))
-                : [{ name: '暂无', value: 1, itemStyle: { color: grid } }];
-            series.push({
-                id: 'energy-share',
-                name: '能量占比',
-                type: 'pie',
-                center: ['84%', '48%'],
-                radius: '39%',
-                startAngle: 90,
-                clockwise: true,
-                silent: false,
-                animationDuration: 300,
-                animationDurationUpdate: 420,
-                animationEasingUpdate: 'linear',
-                avoidLabelOverlap: true,
-                label: { show: false },
-                labelLine: { show: false },
-                emphasis: { scaleSize: 3 },
-                tooltip: {
-                    trigger: 'item',
-                    formatter: item => item.name + ' ' + Number(item.percent).toFixed(1) + '%'
-                },
-                data: pieData
-            });
-        }
         const graphics = [];
         if (payload.showExtrema && maxPoint) {
             const minText = minPoint
@@ -141,7 +103,7 @@
             graphics.push({
                 id: 'extrema-summary',
                 type: 'text',
-                left: hasPie ? 28 : 48,
+                left: 48,
                 top: 1,
                 silent: true,
                 style: {
@@ -159,7 +121,7 @@
             animationDurationUpdate: pointCount >= 2 ? 420 : 0,
             animationEasingUpdate: 'linear',
             backgroundColor: 'transparent',
-            grid: { left: hasPie ? 28 : 48, right: hasPie ? 112 : 14, top: 24, bottom: 34, containLabel: false },
+            grid: { left: 48, right: 14, top: 24, bottom: 34, containLabel: false },
             tooltip: {
                 trigger: 'axis',
                 confine: true,
@@ -196,19 +158,6 @@
                 splitLine: { lineStyle: { color: grid } }
             },
             legend: { show: false },
-            title: hasPie ? {
-                show: true,
-                text: '回收: ' + recoveryPercent.toFixed(0) + '%',
-                left: '84%',
-                top: '80%',
-                textAlign: 'center',
-                padding: 0,
-                textStyle: {
-                    color: recoverySlice ? recoverySlice.color : '#41cd52',
-                    fontSize: 9,
-                    fontWeight: 600
-                }
-            } : { show: false },
             graphic: graphics,
             series: series
         }, { notMerge: false, lazyUpdate: true });

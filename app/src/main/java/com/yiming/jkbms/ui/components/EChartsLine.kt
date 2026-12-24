@@ -23,7 +23,6 @@ import org.json.JSONArray
 import org.json.JSONObject
 
 data class EChartPoint(val timestampMs: Long, val value: Float?)
-data class EChartPieSlice(val name: String, val value: Float, val color: Color)
 
 private class LocalChartWebView(context: android.content.Context) : WebView(context) {
     var pageReady = false
@@ -42,17 +41,16 @@ fun EChartsLine(
     showArea: Boolean = false,
     windowMs: Long? = null,
     windowStepMs: Long? = null,
-    showExtrema: Boolean = false,
-    pieSlices: List<EChartPieSlice> = emptyList()
+    showExtrema: Boolean = false
 ) {
     val dark = MaterialTheme.colorScheme.background.luminance() < 0.5f
     val payload = remember(
         points, name, unit, color, dark, decimals, showArea,
-        windowMs, windowStepMs, showExtrema, pieSlices
+        windowMs, windowStepMs, showExtrema
     ) {
         buildPayload(
             points, name, unit, color, dark, decimals, showArea,
-            windowMs, windowStepMs, showExtrema, pieSlices
+            windowMs, windowStepMs, showExtrema
         )
     }
     val latestPayload by rememberUpdatedState(payload)
@@ -121,8 +119,7 @@ private fun buildPayload(
     showArea: Boolean,
     windowMs: Long?,
     windowStepMs: Long?,
-    showExtrema: Boolean,
-    pieSlices: List<EChartPieSlice>
+    showExtrema: Boolean
 ): String {
     val data = JSONArray()
     points.forEach { point ->
@@ -144,16 +141,6 @@ private fun buildPayload(
                 put("windowStepMs", windowStepMs)
             }
         }
-        .put("pie", JSONArray().apply {
-            pieSlices.filter { it.value.isFinite() && it.value >= 0f }.forEach { slice ->
-                put(
-                    JSONObject()
-                        .put("name", slice.name)
-                        .put("value", slice.value.toDouble())
-                        .put("color", slice.color.toCssHex())
-                )
-            }
-        })
         .put("points", data)
         .toString()
 }

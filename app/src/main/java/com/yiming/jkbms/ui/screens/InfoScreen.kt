@@ -2,11 +2,6 @@ package com.yiming.jkbms.ui.screens
 
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.Spring
-import androidx.compose.animation.core.LinearEasing
-import androidx.compose.animation.core.RepeatMode
-import androidx.compose.animation.core.animateFloat
-import androidx.compose.animation.core.infiniteRepeatable
-import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Canvas
@@ -31,8 +26,6 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.outlined.DeveloperBoard
-import androidx.compose.material.icons.outlined.SatelliteAlt
 import androidx.compose.material.icons.rounded.Bluetooth
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
@@ -45,7 +38,6 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
-import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
@@ -70,14 +62,8 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.em
 import com.yiming.jkbms.model.DetailItem
-import com.yiming.jkbms.model.EnergyUiState
 import com.yiming.jkbms.model.GaugeMetricSource
-import com.yiming.jkbms.model.GpsSignalState
 import com.yiming.jkbms.model.ParsedMetrics
-import com.yiming.jkbms.model.TripMotionState
-import com.yiming.jkbms.ui.components.EChartPoint
-import com.yiming.jkbms.ui.components.EChartPieSlice
-import com.yiming.jkbms.ui.components.EChartsLine
 import java.util.Locale
 import kotlin.math.abs
 import kotlin.math.cos
@@ -95,15 +81,9 @@ private data class SmokeParticle(
 fun InfoPage(
     modifier: Modifier = Modifier,
     metrics: ParsedMetrics?,
-    energyState: EnergyUiState = EnergyUiState(),
     bleConnected: Boolean = false,
     bleRssi: Int? = null,
     bleActivityFlash: Boolean = false,
-    showSpeedCard: Boolean = true,
-    showEnergyPanel: Boolean = true,
-    gpsSpeedKmh: Float? = null,
-    gpsSignalState: GpsSignalState = GpsSignalState.OFF,
-    onToggleGps: () -> Unit = {},
     gaugeEnabled: Boolean = false,
     gaugeSource: GaugeMetricSource = GaugeMetricSource.POWER,
     gaugeCurrentMax: Float = 60f,
@@ -140,23 +120,14 @@ fun InfoPage(
                 runtimeText = if (metrics == null) "-" else formatDuration(metrics.totalRuntimeSeconds),
                 bleConnected = bleConnected,
                 bleRssi = bleRssi,
-                bleActivityFlash = bleActivityFlash,
-                showSpeedCard = showSpeedCard,
-                gpsSpeedKmh = gpsSpeedKmh,
-                gpsSignalState = gpsSignalState,
-                onToggleGps = onToggleGps,
-                isDark = isDark
+                bleActivityFlash = bleActivityFlash
             )
         }
 
-        val powerHint = buildPowerHint(metrics)
-        val energyHint = buildRemainingEnergyHint(metrics)
         val capacityHint = buildRemainingCapacityHint(metrics)
         val topCardValueColor = metricGreen
         val topItems = buildTopMetricItems(
             metrics = metrics,
-            powerHint = powerHint,
-            energyHint = energyHint,
             voltageHint = capacityHint,
             topCardValueColor = topCardValueColor,
             topCardTitleColor = topCardTitleColor,
@@ -181,15 +152,6 @@ fun InfoPage(
                 BigMetricCard(item = topItems.first { it.source == GaugeMetricSource.SOC }, modifier = Modifier.weight(1f))
                 BigMetricCard(item = topItems.first { it.source == GaugeMetricSource.VOLTAGE }, modifier = Modifier.weight(1f))
             }
-        }
-
-        if (!compactTopMetricsOnly && showEnergyPanel) {
-            EnergyOverviewCard(
-                energyState = energyState,
-                isDark = isDark,
-                hasBmsData = metrics != null,
-                gpsSignalState = gpsSignalState
-            )
         }
 
         if (!compactTopMetricsOnly) {
@@ -363,206 +325,6 @@ private fun BigMetricCard(
     }
 }
 
-private enum class EnergyCardMode(val label: String) {
-    CHART("曲线"),
-    TRIP_A("TRIP A"),
-    TOTAL("TOTAL")
-}
-
-@Composable
-private fun EnergyOverviewCard(
-    energyState: EnergyUiState,
-    isDark: Boolean,
-    hasBmsData: Boolean,
-    gpsSignalState: GpsSignalState
-) {
-    var mode by rememberSaveable { mutableStateOf(EnergyCardMode.TRIP_A) }
-    val hasTripData = energyState.tripDistanceKm > 0f || energyState.tripDischargedAh > 0f || energyState.tripRecoveredAh > 0f
-    val useTotalFallback = !hasTripData && energyState.totalDistanceKm > 0f
-    val green = Color(0xFF41CD52)
-    val chartPoints = remember(energyState.trend) {
-        energyState.trend.map { EChartPoint(it.timestampMs, it.kmPerAh) }
-    }
-    val pieSlices = remember(energyState.tripDischargedAh, energyState.tripRecoveredAh) {
-        listOf(
-            EChartPieSlice("放电", energyState.tripDischargedAh, Color(0xFFFF9F43)),
-            EChartPieSlice("回收", energyState.tripRecoveredAh, green)
-        )
-    }
-    val readinessText = when {
-        !hasBmsData -> "等待BMS数据"
-        gpsSignalState == GpsSignalState.OFF -> "请开启GPS"
-        gpsSignalState == GpsSignalState.SEARCHING -> "等待GPS定位"
-        else -> null
-    }
-    val headlineDistance = when (mode) {
-        EnergyCardMode.TOTAL -> energyState.totalDistanceKm
-        EnergyCardMode.TRIP_A -> if (useTotalFallback) energyState.totalDistanceKm else energyState.tripDistanceKm
-        EnergyCardMode.CHART -> energyState.tripDistanceKm
-    }
-    val nextMode = {
-        mode = when (mode) {
-            EnergyCardMode.CHART -> EnergyCardMode.TRIP_A
-            EnergyCardMode.TRIP_A -> EnergyCardMode.TOTAL
-            EnergyCardMode.TOTAL -> EnergyCardMode.CHART
-        }
-    }
-
-    Card(
-        modifier = Modifier.fillMaxWidth().height(174.dp),
-        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant)
-    ) {
-        Column(modifier = Modifier.fillMaxSize().padding(10.dp)) {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Row(
-                    horizontalArrangement = Arrangement.spacedBy(10.dp),
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Text("能效", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
-                    Text(
-                        formatCompactDistance(headlineDistance),
-                        style = MaterialTheme.typography.bodyMedium,
-                        color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.62f)
-                    )
-                }
-                Text(
-                    mode.label,
-                    modifier = Modifier
-                        .background(green.copy(alpha = if (isDark) 0.18f else 0.12f), RoundedCornerShape(14.dp))
-                        .clickable(onClick = nextMode)
-                        .padding(horizontal = 12.dp, vertical = 6.dp),
-                    style = MaterialTheme.typography.labelMedium,
-                    fontWeight = FontWeight.Bold,
-                    color = green
-                )
-            }
-
-            when (mode) {
-                EnergyCardMode.TRIP_A -> EnergyStatsPanel(
-                    distanceLabel = if (useTotalFallback) "累计里程" else if (energyState.isHistorical) "上次里程" else "本次里程",
-                    distance = if (useTotalFallback) energyState.totalDistanceKm else energyState.tripDistanceKm,
-                    energyLabel = if (useTotalFallback) "累计耗电" else if (energyState.isHistorical) "上次耗电" else "本次耗电",
-                    netAh = if (useTotalFallback) energyState.totalNetAh else energyState.tripNetAh,
-                    efficiencyLabel = if (useTotalFallback) "平均能效" else "单次能效",
-                    efficiency = energyState.tripKmPerAh ?: energyState.totalKmPerAh,
-                    footer = if (energyState.isHistorical) {
-                        "上次行程 · 回收 ${formatAmpHours(energyState.tripRecoveredAh)} · 参考续航 ${formatRange(energyState.estimatedRangeKm)}"
-                    } else {
-                        "回收 ${formatAmpHours(energyState.tripRecoveredAh)} · 预计里程 ${formatRange(energyState.estimatedRangeKm)}"
-                    },
-                    green = green,
-                    isDark = isDark,
-                    modifier = Modifier.fillMaxSize()
-                )
-
-                EnergyCardMode.TOTAL -> EnergyStatsPanel(
-                    distanceLabel = "总里程",
-                    distance = energyState.totalDistanceKm,
-                    energyLabel = "总耗电",
-                    netAh = energyState.totalNetAh,
-                    efficiencyLabel = "平均能效",
-                    efficiency = energyState.totalKmPerAh,
-                    footer = "累计回收 ${formatAmpHours(energyState.totalRecoveredAh)}  ·  预计里程 ${formatRange(energyState.estimatedRangeKm)}",
-                    green = green,
-                    isDark = isDark,
-                    modifier = Modifier.fillMaxSize()
-                )
-
-                EnergyCardMode.CHART -> if (chartPoints.size >= 2) {
-                    EChartsLine(
-                        points = chartPoints,
-                        name = "近60秒能效",
-                        unit = "km/Ah",
-                        color = green,
-                        modifier = Modifier.fillMaxSize(),
-                        decimals = 2,
-                        showArea = true,
-                        windowMs = 60_000L,
-                        windowStepMs = 500L,
-                        showExtrema = true,
-                        pieSlices = pieSlices
-                    )
-                } else {
-                    Box(
-                        modifier = Modifier.fillMaxSize(),
-                        contentAlignment = Alignment.Center
-                    ) {
-                        Text(
-                            when {
-                                readinessText != null -> readinessText
-                                energyState.motionState == TripMotionState.IDLE -> "起步后开始生成能效曲线"
-                                else -> "正在积累有效里程与耗电数据…"
-                            },
-                            style = MaterialTheme.typography.bodyMedium,
-                            color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.62f)
-                        )
-                    }
-                }
-            }
-        }
-    }
-}
-
-@Composable
-private fun EnergyStatsPanel(
-    distanceLabel: String,
-    distance: Float,
-    energyLabel: String,
-    netAh: Float,
-    efficiencyLabel: String,
-    efficiency: Float?,
-    footer: String,
-    green: Color,
-    isDark: Boolean,
-    modifier: Modifier = Modifier
-) {
-    Column(modifier = modifier, verticalArrangement = Arrangement.SpaceEvenly) {
-        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-            EnergyStat(distanceLabel, formatDistance(distance), Modifier.weight(1f), green)
-            EnergyStat(energyLabel, formatAmpHours(netAh), Modifier.weight(1f), green)
-            EnergyStat(efficiencyLabel, formatEfficiency(efficiency), Modifier.weight(1f), green)
-        }
-        Text(
-            footer,
-            style = MaterialTheme.typography.labelSmall,
-            color = MaterialTheme.colorScheme.onSurface.copy(alpha = if (isDark) 0.64f else 0.56f),
-            modifier = Modifier.align(Alignment.CenterHorizontally)
-        )
-    }
-}
-
-@Composable
-private fun EnergyStat(label: String, value: String, modifier: Modifier, color: Color) {
-    Column(modifier = modifier, horizontalAlignment = Alignment.CenterHorizontally) {
-        Text(label, style = MaterialTheme.typography.labelMedium)
-        FittedValueText(
-            AnnotatedString(value),
-            style = MaterialTheme.typography.titleMedium,
-            color = color,
-            textAlign = TextAlign.Center
-        )
-    }
-}
-
-private fun formatAmpHours(value: Float): String =
-    if (!value.isFinite()) "--" else String.format(Locale.US, "%.3f Ah", value)
-
-private fun formatEfficiency(value: Float?): String =
-    if (value == null || !value.isFinite()) "计算中" else String.format(Locale.US, "1Ah %.1fkm", value)
-
-private fun formatRange(value: Float?): String =
-    if (value == null || !value.isFinite()) "计算中" else String.format(Locale.US, "%.0f km", value)
-
-private fun formatDistance(value: Float): String =
-    if (!value.isFinite()) "-- km" else String.format(Locale.US, "%.2f km", value)
-
-private fun formatCompactDistance(value: Float): String =
-    if (!value.isFinite()) "--km" else String.format(Locale.US, "%.2fkm", value)
-
 private data class TopMetricItem(
     val source: GaugeMetricSource,
     val title: String,
@@ -584,8 +346,6 @@ private data class TopMetricItem(
 
 private fun buildTopMetricItems(
     metrics: ParsedMetrics?,
-    powerHint: String,
-    energyHint: String?,
     voltageHint: String,
     topCardValueColor: Color,
     topCardTitleColor: Color,
@@ -629,7 +389,6 @@ private fun buildTopMetricItems(
             source = GaugeMetricSource.POWER,
             title = "电池功率",
             value = if (powerValue == null) "-" else format1(powerValue),
-            subtitle = powerHint,
             valueColor = topCardValueColor,
             titleColor = topCardTitleColor,
             subtitleColor = topCardSubtitleColor,
@@ -644,7 +403,6 @@ private fun buildTopMetricItems(
             source = GaugeMetricSource.SOC,
             title = "电池百分比",
             value = buildSocPercentText(metrics),
-            subtitle = energyHint,
             valueColor = topCardValueColor,
             titleColor = topCardTitleColor,
             subtitleColor = topCardSubtitleColor,
@@ -1148,14 +906,8 @@ private fun TopStatusRow(
     runtimeText: String,
     bleConnected: Boolean,
     bleRssi: Int?,
-    bleActivityFlash: Boolean,
-    showSpeedCard: Boolean,
-    gpsSpeedKmh: Float?,
-    gpsSignalState: GpsSignalState,
-    onToggleGps: () -> Unit,
-    isDark: Boolean
+    bleActivityFlash: Boolean
 ) {
-    val screenConnectionText = "未连接"
     Row(
         modifier = Modifier
             .fillMaxWidth()
@@ -1168,117 +920,23 @@ private fun TopStatusRow(
                 .fillMaxHeight(),
             colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.72f))
         ) {
-            Column(
+            Row(
                 modifier = Modifier
                     .fillMaxWidth()
                     .padding(horizontal = 10.dp, vertical = 8.dp),
-                verticalArrangement = Arrangement.spacedBy(2.dp)
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
             ) {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        BluetoothStatusIndicator(
-                            connected = bleConnected,
-                            rssi = bleRssi,
-                            flash = bleActivityFlash
-                        )
-                        Spacer(modifier = Modifier.width(6.dp))
-                        Text("运行时间：", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
-                    }
-                    Text(runtimeText, style = MaterialTheme.typography.titleSmall, color = Color(0xFF41CD52))
-                }
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(6.dp)
-                    ) {
-                        BluetoothStatusIndicator(
-                            connected = false,
-                            rssi = null,
-                            flash = false,
-                            icon = Icons.Outlined.DeveloperBoard
-                        )
-                        Text(
-                            "蓝牙屏幕：",
-                            style = MaterialTheme.typography.titleSmall,
-                            fontWeight = FontWeight.SemiBold
-                        )
-                    }
-                    Text(
-                        screenConnectionText,
-                        style = MaterialTheme.typography.titleSmall,
-                        color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.68f),
-                        textAlign = TextAlign.End
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    BluetoothStatusIndicator(
+                        connected = bleConnected,
+                        rssi = bleRssi,
+                        flash = bleActivityFlash
                     )
+                    Spacer(modifier = Modifier.width(6.dp))
+                    Text("运行时间：", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
                 }
-            }
-        }
-        if (showSpeedCard) {
-            val searching = gpsSignalState == GpsSignalState.SEARCHING
-            val ready = gpsSignalState == GpsSignalState.READY
-            val blinkTransition = rememberInfiniteTransition(label = "gps-search")
-            val blink by blinkTransition.animateFloat(
-                initialValue = 0f,
-                targetValue = 1f,
-                animationSpec = infiniteRepeatable(
-                    animation = tween(durationMillis = 700, easing = LinearEasing),
-                    repeatMode = RepeatMode.Reverse
-                ),
-                label = "gps-search-blink"
-            )
-            val speedIconColor = when {
-                searching -> lerp(Color(0xFF677181), Color(0xFFFFC107), blink)
-                ready -> if (isDark) Color(0xFF41CD52) else Color(0xFF2E7D32)
-                else -> Color(0xFF677181)
-            }
-            val speedValueText = if (ready) {
-                String.format(Locale.US, "%.1f", (gpsSpeedKmh ?: 0f).coerceAtLeast(0f))
-            } else {
-                null
-            }
-            Card(
-                modifier = Modifier
-                    .width(88.dp)
-                    .fillMaxHeight()
-                    .clickable { onToggleGps() },
-                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.72f))
-            ) {
-                Box(
-                    modifier = Modifier
-                        .fillMaxSize()
-                        .padding(horizontal = 6.dp, vertical = 8.dp)
-                ) {
-                    if (speedValueText != null) {
-                        Column(
-                            modifier = Modifier.align(Alignment.Center),
-                            horizontalAlignment = Alignment.CenterHorizontally
-                        ) {
-                            MetricValueText(
-                                value = speedValueText,
-                                unit = "km/h",
-                                style = MaterialTheme.typography.headlineSmall,
-                                color = if (isDark) Color(0xFF41CD52) else Color(0xFF2E7D32),
-                                textAlign = TextAlign.Center
-                            )
-                        }
-                    } else {
-                        Icon(
-                            imageVector = Icons.Outlined.SatelliteAlt,
-                            contentDescription = "gps-none",
-                            tint = speedIconColor,
-                            modifier = Modifier
-                                .align(Alignment.Center)
-                                .size(22.dp)
-                        )
-                    }
-                }
+                Text(runtimeText, style = MaterialTheme.typography.titleSmall, color = Color(0xFF41CD52))
             }
         }
     }
@@ -1391,36 +1049,6 @@ private fun formatDuration(totalSeconds: Long): String {
     val minutes = (seconds % 3600) / 60
     val secs = seconds % 60
     return String.format(Locale.US, "%d天 %02d:%02d:%02d", days, hours, minutes, secs)
-}
-
-private fun buildPowerHint(metrics: ParsedMetrics?): String {
-    if (metrics == null) return "-"
-    val power = metrics.power
-    if (abs(power) < 1f) return "-"
-
-    val hours = if (power < 0f) {
-        val energyWh = metrics.capacityRemainingAh * metrics.totalVoltage
-        if (energyWh <= 0f) return "-"
-        energyWh / abs(power)
-    } else {
-        val remainingAh = (metrics.fullChargeCapacityAh - metrics.capacityRemainingAh).coerceAtLeast(0f)
-        val energyWh = remainingAh * metrics.totalVoltage
-        if (energyWh <= 0f) return "充电即将完成"
-        energyWh / power
-    }
-    if (!hours.isFinite() || hours <= 0f) return "-"
-
-    val totalMinutes = (hours * 60f).toInt()
-    val h = totalMinutes / 60
-    val m = totalMinutes % 60
-    return if (power < 0f) "放电剩余 ${h}h${m}m" else "充电剩余 ${h}h${m}m"
-}
-
-private fun buildRemainingEnergyHint(metrics: ParsedMetrics?): String? {
-    if (metrics == null) return "剩余电量 -"
-    val kwh = (metrics.capacityRemainingAh * metrics.totalVoltage) / 1000f
-    if (!kwh.isFinite() || kwh < 0f) return "剩余电量 -"
-    return "剩余电量 ${String.format(Locale.US, "%.2f", kwh)} kWh"
 }
 
 private fun buildRemainingCapacityHint(metrics: ParsedMetrics?): String {

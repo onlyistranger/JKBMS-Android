@@ -15,9 +15,6 @@ import android.bluetooth.le.ScanResult
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.content.res.Configuration
-import android.location.Location
-import android.location.LocationListener
-import android.location.LocationManager
 import android.os.Build
 import android.os.Bundle
 import android.os.Handler
@@ -62,11 +59,9 @@ import androidx.core.content.ContextCompat
 import androidx.core.view.WindowCompat
 import com.yiming.jkbms.model.BleDeviceUi
 import com.yiming.jkbms.model.BleRecoveryPolicy
-import com.yiming.jkbms.model.EnergyHistoryStore
 import com.yiming.jkbms.model.BottomTab
 import com.yiming.jkbms.model.ChartMetricSource
 import com.yiming.jkbms.model.GaugeMetricSource
-import com.yiming.jkbms.model.GpsSignalState
 import com.yiming.jkbms.model.JkFrameAssembler
 import com.yiming.jkbms.model.ParsedMetrics
 import com.yiming.jkbms.model.ThemeMode
@@ -82,7 +77,6 @@ import java.nio.ByteOrder
 import java.util.Locale
 import java.util.UUID
 import kotlin.math.abs
-import kotlin.math.sin
 
 class MainActivity : ComponentActivity() {
 
@@ -97,11 +91,9 @@ class MainActivity : ComponentActivity() {
     private val viewModel by viewModels<MainViewModel>()
 
     private lateinit var bluetoothAdapter: BluetoothAdapter
-    private lateinit var locationManager: LocationManager
     private var bleScanner: BluetoothLeScanner? = null
     private var scanning = false
     private val prefs by lazy { getSharedPreferences(PREFS_NAME, MODE_PRIVATE) }
-    private val energyHistory by lazy { EnergyHistoryStore(prefs) }
     private var compactWindow by mutableStateOf(false)
 
     private val deviceItems = mutableListOf<BleDeviceItem>()
@@ -120,9 +112,7 @@ class MainActivity : ComponentActivity() {
     private var autoConnecting = false
     private var connectedAddress: String? = null
     private var appInForeground = false
-    private var pendingBackgroundCollectionEnable = false
     private var lastBleForegroundRecoveryAtMs = 0L
-    private var lastTotalPersistAtMs = 0L
     private var connectionStartedAtMs = 0L
     private var automaticReconnectBlocked = false
 
@@ -161,11 +151,6 @@ class MainActivity : ComponentActivity() {
         set(value) {
             viewModel.latestMetrics = value
         }
-    private var mockChargingSample: Boolean
-        get() = viewModel.mockChargingSample
-        set(value) {
-            viewModel.mockChargingSample = value
-        }
     private var useAppFont: Boolean
         get() = viewModel.useAppFont
         set(value) {
@@ -176,21 +161,6 @@ class MainActivity : ComponentActivity() {
         set(value) {
             viewModel.themeMode = value
         }
-    private var showSpeedCard: Boolean
-        get() = viewModel.showSpeedCard
-        set(value) {
-            viewModel.showSpeedCard = value
-        }
-    private var showEnergyPanel: Boolean
-        get() = viewModel.showEnergyPanel
-        set(value) {
-            viewModel.showEnergyPanel = value
-        }
-    private var showMockButton: Boolean
-        get() = viewModel.showMockButton
-        set(value) {
-            viewModel.showMockButton = value
-        }
     private var splitScreenInfoOnly: Boolean
         get() = viewModel.splitScreenInfoOnly
         set(value) {
@@ -200,21 +170,6 @@ class MainActivity : ComponentActivity() {
         get() = viewModel.backgroundCollectionEnabled
         set(value) {
             viewModel.backgroundCollectionEnabled = value
-        }
-    private var gpsEnabled: Boolean
-        get() = viewModel.gpsEnabled
-        set(value) {
-            viewModel.gpsEnabled = value
-        }
-    private var gpsSpeedKmh: Float?
-        get() = viewModel.gpsSpeedKmh
-        set(value) {
-            viewModel.gpsSpeedKmh = value
-        }
-    private var gpsSignalState: GpsSignalState
-        get() = viewModel.gpsSignalState
-        set(value) {
-            viewModel.gpsSignalState = value
         }
     private var gaugeEnabled: Boolean
         get() = viewModel.gaugeEnabled
@@ -286,28 +241,6 @@ class MainActivity : ComponentActivity() {
         }
     }
 
-    private var mockDriveTick: Int = 0
-    private var mockDriveSoc: Float = 23.0f
-    private var mockRuntimeSeconds: Long = 2_963_445L
-    private var mockGpsSpeedKmhValue: Float = 0f
-    private var lastRealMetrics: ParsedMetrics? = null
-    private var lastMockPhase: String? = null
-    private val mockDriveTask = object : Runnable {
-        override fun run() {
-            if (!mockChargingSample) return
-            val tick = mockDriveTick++
-            val phase = mockPhaseName(tick % 180)
-            if (phase != lastMockPhase) {
-                lastMockPhase = phase
-                showToast("MOCK阶段：$phase")
-            }
-            val metrics = buildMockDrivingMetrics(tick)
-            updateMockGpsState(tick)
-            acceptMetrics(metrics)
-            uiHandler.postDelayed(this, 1000L)
-        }
-    }
-
     private val refreshDevicesTask = Runnable {
         refreshScheduled = false
         refreshDeviceList()
@@ -325,82 +258,6 @@ class MainActivity : ComponentActivity() {
             }
         }
     }
-    private var gpsUpdating = false
-    private var locationPermissionPrompted = false
-    private var lastGpsUpdateAtMs: Long = 0L
-    private var lastGpsStartAtMs: Long = 0L
-    private var gpsSearchStartedAtMs: Long = 0L
-    private val gpsTimeoutTask = object : Runnable {
-        override fun run() {
-            if (!gpsEnabled || !gpsUpdating) return
-            val now = System.currentTimeMillis()
-            val stale = now - lastGpsUpdateAtMs > GPS_FIX_TIMEOUT_MS
-            val searchingTooLong = gpsSignalState == GpsSignalState.SEARCHING &&
-                now - gpsSearchStartedAtMs > GPS_FIX_TIMEOUT_MS
-            if (stale || searchingTooLong) {
-                gpsSpeedKmh = 0f
-                viewModel.energyTracker.invalidateLocation(SystemClock.elapsedRealtime())
-                restartGpsUpdates()
-                return
-            }
-            uiHandler.postDelayed(this, GPS_WATCHDOG_INTERVAL_MS)
-        }
-    }
-    private val gpsRetryTask = Runnable {
-        if (gpsEnabled && !mockChargingSample) {
-            applyGpsTrackingState(forceRestart = true)
-        }
-    }
-    private val gpsListener = object : LocationListener {
-        override fun onLocationChanged(location: Location) {
-            lastGpsUpdateAtMs = System.currentTimeMillis()
-            val receivedElapsedMs = SystemClock.elapsedRealtime()
-            val fixElapsedMs = location.elapsedRealtimeNanos / 1_000_000L
-            val fixAgeMs = receivedElapsedMs - fixElapsedMs
-            val speed = if (location.hasSpeed()) location.speed * 3.6f else 0f
-            gpsSpeedKmh = speed
-            val accurateEnough = !location.hasAccuracy() || location.accuracy <= GPS_ENERGY_MAX_ACCURACY_M
-            val speedAccurateEnough = !location.hasSpeedAccuracy() ||
-                location.speedAccuracyMetersPerSecond <= GPS_ENERGY_MAX_SPEED_ACCURACY_MPS
-            val freshEnough = fixElapsedMs > 0L && fixAgeMs in -GPS_FIX_FUTURE_TOLERANCE_MS..GPS_ENERGY_MAX_FIX_AGE_MS
-            val plausibleSpeed = speed in 0f..GPS_ENERGY_MAX_SPEED_KMH
-            val bmsFreshEnough = mockChargingSample ||
-                (authenticated && lastRealMetrics != null &&
-                    SystemClock.elapsedRealtime() - lastBleDataAtMs < BLE_DATA_TIMEOUT_MS)
-            val gpsUsable = location.hasSpeed() && accurateEnough && speedAccurateEnough &&
-                freshEnough && plausibleSpeed
-            val usableForEnergy = gpsUsable && bmsFreshEnough
-            updateGpsSignalState(if (gpsUsable) GpsSignalState.READY else GpsSignalState.SEARCHING)
-            if (chartRecording && !mockChargingSample && !bmsFreshEnough) {
-                appendTrendSample(TrendSample(
-                    timestampMs = System.currentTimeMillis(),
-                    speedKmh = speed.takeIf { gpsUsable }
-                ))
-            }
-            if (usableForEnergy) {
-                viewModel.energyTracker.onSpeedSample(
-                    speedKmh = speed,
-                    elapsedMs = fixElapsedMs,
-                    wallTimeMs = location.time.takeIf { it > 0L } ?: System.currentTimeMillis()
-                )
-            } else {
-                viewModel.energyTracker.invalidateLocation(receivedElapsedMs)
-            }
-        }
-
-        override fun onProviderDisabled(provider: String) {
-            updateGpsSignalState(if (gpsEnabled) GpsSignalState.SEARCHING else GpsSignalState.OFF)
-            gpsSpeedKmh = if (gpsEnabled) 0f else null
-            viewModel.energyTracker.invalidateLocation(SystemClock.elapsedRealtime())
-        }
-
-        override fun onProviderEnabled(provider: String) {
-            if (provider == LocationManager.GPS_PROVIDER && gpsEnabled) {
-                restartGpsUpdates()
-            }
-        }
-    }
-
     private val pollRssiTask = object : Runnable {
         @SuppressLint("MissingPermission")
         override fun run() {
@@ -425,30 +282,6 @@ class MainActivity : ComponentActivity() {
         registerForActivityResult(ActivityResultContracts.StartActivityForResult()) {
             if (isBluetoothEnabled()) startScan() else setStatus("蓝牙未开启。")
         }
-    private val locationPermissionLauncher =
-        registerForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) { result ->
-            val granted = result[Manifest.permission.ACCESS_FINE_LOCATION] == true
-            if (granted) {
-                locationPermissionPrompted = false
-                if (pendingBackgroundCollectionEnable) {
-                    pendingBackgroundCollectionEnable = false
-                    finishEnablingBackgroundCollection()
-                } else {
-                    applyGpsTrackingState()
-                }
-            } else {
-                pendingBackgroundCollectionEnable = false
-                backgroundCollectionEnabled = false
-                prefs.edit()
-                    .putBoolean(PREF_BACKGROUND_COLLECTION_ENABLED, false)
-                    .putBoolean(PREF_GPS_ENABLED, false)
-                    .apply()
-                gpsEnabled = false
-                gpsSignalState = GpsSignalState.OFF
-                gpsSpeedKmh = null
-                showToast("GPS权限未授权，已关闭测速")
-            }
-        }
     private val notificationPermissionLauncher =
         registerForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
             if (!granted && backgroundCollectionEnabled) {
@@ -460,7 +293,6 @@ class MainActivity : ComponentActivity() {
         super.onCreate(savedInstanceState)
         compactWindow = isInMultiWindowMode
         val bluetoothManager = getSystemService(BLUETOOTH_SERVICE) as BluetoothManager
-        locationManager = getSystemService(LOCATION_SERVICE) as LocationManager
         bluetoothAdapter = bluetoothManager.adapter
         bleScanner = bluetoothAdapter.bluetoothLeScanner
         val lastSuccessPassword = prefs.getString(PREF_LAST_SUCCESS_PASSWORD, "") ?: ""
@@ -468,12 +300,8 @@ class MainActivity : ComponentActivity() {
         useAppFont = prefs.getBoolean(PREF_USE_APP_FONT, true)
         themeMode = parseThemeMode(prefs.getString(PREF_THEME_MODE, null))
         applySystemBarAppearance()
-        showSpeedCard = prefs.getBoolean(PREF_SHOW_SPEED_CARD, true)
-        showEnergyPanel = prefs.getBoolean(PREF_SHOW_ENERGY_PANEL, true)
-        showMockButton = prefs.getBoolean(PREF_SHOW_MOCK_BUTTON, true)
         splitScreenInfoOnly = prefs.getBoolean(PREF_SPLIT_SCREEN_INFO_ONLY, false)
         backgroundCollectionEnabled = prefs.getBoolean(PREF_BACKGROUND_COLLECTION_ENABLED, false)
-        gpsEnabled = prefs.getBoolean(PREF_GPS_ENABLED, false)
         gaugeEnabled = prefs.getBoolean(PREF_GAUGE_ENABLED, false)
         gaugeSource = parseGaugeSource(prefs.getString(PREF_GAUGE_SOURCE, null))
         gaugeCurrentMax = parsePositiveFloat(prefs.getFloat(PREF_GAUGE_CURRENT_MAX, 60f), 60f)
@@ -481,18 +309,8 @@ class MainActivity : ComponentActivity() {
         gaugeVoltageMax = parsePositiveFloat(prefs.getFloat(PREF_GAUGE_VOLTAGE_MAX, 86f), 86f)
         autoReconnectAddress = prefs.getString(PREF_LAST_SUCCESS_DEVICE_ADDRESS, null)?.takeIf { it.isNotBlank() }
         chartSource = parseChartSource(prefs.getString(PREF_CHART_SOURCE, null), ChartMetricSource.VOLTAGE)
-        viewModel.secondChartSource = parseChartSource(prefs.getString(PREF_SECOND_CHART_SOURCE, null), ChartMetricSource.SPEED)
+        viewModel.secondChartSource = parseChartSource(prefs.getString(PREF_SECOND_CHART_SOURCE, null), ChartMetricSource.CURRENT)
         viewModel.secondChartEnabled = prefs.getBoolean(PREF_SECOND_CHART_ENABLED, true)
-        viewModel.energyTracker.restoreTotal(
-            dischargedAh = prefs.getFloat(PREF_TOTAL_DISCHARGED_AH, 0f),
-            recoveredAh = prefs.getFloat(PREF_TOTAL_RECOVERED_AH, 0f),
-            distanceKm = prefs.getFloat(PREF_TOTAL_DISTANCE_KM, 0f)
-        )
-        if (!viewModel.energyHistoryRestored) {
-            energyHistory.read()?.let(viewModel.energyTracker::restoreLastSession)
-            viewModel.energyHistoryRestored = true
-        }
-
         setContent {
             JkBmsTheme(useAppFont = useAppFont, themeMode = themeMode) {
                 val splitInfoActive = splitScreenInfoOnly && compactWindow && selectedTab == BottomTab.INFO
@@ -503,21 +321,6 @@ class MainActivity : ComponentActivity() {
                 }
                 BackHandler(enabled = splitInfoActive, onBack = restoreNavigation)
                 Scaffold(
-                    floatingActionButton = {
-                        if (!splitInfoActive && selectedTab == BottomTab.INFO && showMockButton) {
-                            FloatingActionButton(
-                                onClick = {
-                                    if (mockChargingSample) {
-                                        stopMockDriving()
-                                    } else {
-                                        startMockDriving()
-                                    }
-                                }
-                            ) {
-                                Text(if (mockChargingSample) "MOCK ON" else "MOCK")
-                            }
-                        }
-                    },
                     bottomBar = {
                         if (!splitInfoActive) {
                             FloatingGlassBottomBar(
@@ -542,25 +345,6 @@ class MainActivity : ComponentActivity() {
                             BottomTab.INFO -> InfoPage(
                                     modifier = Modifier.fillMaxSize().padding(top = if (splitInfoActive) 40.dp else 0.dp),
                                     metrics = latestMetrics,
-                                    energyState = viewModel.energyState,
-                                    bleConnected = bleConnected,
-                                    bleRssi = bleSignalRssi,
-                                    bleActivityFlash = bleActivityFlash,
-                                    showSpeedCard = showSpeedCard,
-                                    showEnergyPanel = showEnergyPanel,
-                                    gpsSpeedKmh = gpsSpeedKmh,
-                                    gpsSignalState = gpsSignalState,
-                                    onToggleGps = {
-                                        gpsEnabled = !gpsEnabled
-                                        prefs.edit().putBoolean(PREF_GPS_ENABLED, gpsEnabled).apply()
-                                        if (!gpsEnabled && backgroundCollectionEnabled) {
-                                            backgroundCollectionEnabled = false
-                                            prefs.edit().putBoolean(PREF_BACKGROUND_COLLECTION_ENABLED, false).apply()
-                                            BackgroundCollectionService.stop(this@MainActivity)
-                                        }
-                                        applyGpsTrackingState()
-                                        showToast(if (gpsEnabled) "GPS测速已开启" else "GPS测速已关闭")
-                                    },
                                     gaugeEnabled = gaugeEnabled,
                                     gaugeSource = gaugeSource,
                                     gaugeCurrentMax = gaugeCurrentMax,
@@ -640,25 +424,6 @@ class MainActivity : ComponentActivity() {
                                     prefs.edit().putString(PREF_THEME_MODE, it.name).apply()
                                     applySystemBarAppearance()
                                 },
-                                showSpeedCard = showSpeedCard,
-                                onShowSpeedCardChange = {
-                                    showSpeedCard = it
-                                    prefs.edit().putBoolean(PREF_SHOW_SPEED_CARD, it).apply()
-                                    if (it) locationPermissionPrompted = false
-                                    applyGpsTrackingState()
-                                },
-                                showEnergyPanel = showEnergyPanel,
-                                onShowEnergyPanelChange = {
-                                    showEnergyPanel = it
-                                    prefs.edit().putBoolean(PREF_SHOW_ENERGY_PANEL, it).apply()
-                                },
-                                onClearTotalEnergy = ::clearTotalEnergy,
-                                showMockButton = showMockButton,
-                                onShowMockButtonChange = {
-                                    showMockButton = it
-                                    prefs.edit().putBoolean(PREF_SHOW_MOCK_BUTTON, it).apply()
-                                    if (!it && mockChargingSample) stopMockDriving()
-                                },
                                 backgroundCollectionEnabled = backgroundCollectionEnabled,
                                 onBackgroundCollectionChange = ::changeBackgroundCollectionEnabled,
                                 splitScreenInfoOnly = splitScreenInfoOnly,
@@ -707,29 +472,15 @@ class MainActivity : ComponentActivity() {
             setStatus("检测到上次成功连接设备，正在自动重连...")
             requestScanPermissionsAndStart()
         }
-        applyGpsTrackingState()
-        if (backgroundCollectionEnabled && !hasFineLocationPermission()) {
-            backgroundCollectionEnabled = false
-            prefs.edit()
-                .putBoolean(PREF_BACKGROUND_COLLECTION_ENABLED, false)
-                .putBoolean(PREF_GPS_ENABLED, false)
-                .apply()
-        }
+
     }
 
     override fun onStart() {
         super.onStart()
         appInForeground = true
-        viewModel.energyTracker.setCollecting(true)
         if (backgroundCollectionEnabled) startBackgroundCollectionService()
-        applyGpsTrackingState()
         recoverBleSessionOnForeground()
-        if (mockChargingSample) {
-            uiHandler.removeCallbacks(mockDriveTask)
-            uiHandler.post(mockDriveTask)
-        }
     }
-
     override fun onMultiWindowModeChanged(isInMultiWindowMode: Boolean, newConfig: Configuration) {
         super.onMultiWindowModeChanged(isInMultiWindowMode, newConfig)
         compactWindow = isInMultiWindowMode
@@ -737,42 +488,29 @@ class MainActivity : ComponentActivity() {
 
     override fun onResume() {
         super.onResume()
-        val gpsSessionAgeMs = System.currentTimeMillis() - lastGpsStartAtMs
-        if (gpsSessionAgeMs > GPS_RESUME_RESTART_DEBOUNCE_MS) {
-            applyGpsTrackingState(forceRestart = true)
-        }
         recoverBleSessionOnForeground()
     }
 
     override fun onStop() {
         super.onStop()
         appInForeground = false
-        if (backgroundCollectionEnabled && startBackgroundCollectionService()) {
-            viewModel.energyTracker.setCollecting(true)
-            applyGpsTrackingState()
+        if (backgroundCollectionEnabled) {
+            startBackgroundCollectionService()
         } else {
             appendChartGap()
-            viewModel.energyTracker.setCollecting(false)
-            stopGpsUpdates()
-            uiHandler.removeCallbacks(mockDriveTask)
         }
-        persistTotalEnergy(force = true)
     }
 
     override fun onDestroy() {
-        persistTotalEnergy(force = true)
         super.onDestroy()
         stopScan()
         disconnectGatt()
-        stopGpsUpdates()
         uiHandler.removeCallbacks(clearBleFlashTask)
         uiHandler.removeCallbacks(pollRssiTask)
-        uiHandler.removeCallbacks(mockDriveTask)
         uiHandler.removeCallbacks(bleDataWatchdogTask)
         uiHandler.removeCallbacks(bleReconnectTask)
         uiHandler.removeCallbacksAndMessages(null)
     }
-
     private fun requiredPermissions(): Array<String> {
         return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
             arrayOf(Manifest.permission.BLUETOOTH_SCAN, Manifest.permission.BLUETOOTH_CONNECT)
@@ -920,7 +658,7 @@ class MainActivity : ComponentActivity() {
     }
 
     private fun checkBleSessionHealth() {
-        if (mockChargingSample || automaticReconnectBlocked) return
+        if (automaticReconnectBlocked) return
         if (!hasAllRequiredPermissions() || !isBluetoothEnabled()) {
             if (gatt != null) disconnectGatt()
             return
@@ -944,7 +682,7 @@ class MainActivity : ComponentActivity() {
 
     @SuppressLint("MissingPermission")
     private fun reconnectToSavedDevice() {
-        if ((!appInForeground && !backgroundCollectionEnabled) || gatt != null || mockChargingSample || automaticReconnectBlocked) return
+        if ((!appInForeground && !backgroundCollectionEnabled) || gatt != null || automaticReconnectBlocked) return
         if (!hasAllRequiredPermissions() || !isBluetoothEnabled()) return
         val address = connectedAddress ?: autoReconnectAddress ?: return
         if (!BluetoothAdapter.checkBluetoothAddress(address)) return
@@ -988,9 +726,6 @@ class MainActivity : ComponentActivity() {
             autoConnecting = false
             return
         }
-        if (mockChargingSample) {
-            stopMockDriving()
-        }
         if (scanning) stopScan()
         disconnectGatt()
         automaticReconnectBlocked = false
@@ -998,9 +733,7 @@ class MainActivity : ComponentActivity() {
         authenticated = false
         frameAssembler.clear()
         resetCellRequestState()
-        lastRealMetrics = null
-        if (!mockChargingSample) latestMetrics = null
-        applyGpsTrackingState()
+        latestMetrics = null
         bleConnected = false
         bleActivityFlash = false
         bleSignalRssi = deviceItems.firstOrNull { it.device.address == device.address }?.rssi
@@ -1040,15 +773,12 @@ class MainActivity : ComponentActivity() {
         writeCharacteristic = null
         notifyCharacteristic = null
         resetCellRequestState()
-        lastRealMetrics = null
-        if (!mockChargingSample) latestMetrics = null
-        applyGpsTrackingState()
+        latestMetrics = null
         bleConnected = false
         bleSignalRssi = null
         bleActivityFlash = false
         connectedAddress = null
         lastBleDataAtMs = 0L
-        viewModel.energyTracker.invalidateBmsContinuity()
     }
 
     @SuppressLint("MissingPermission")
@@ -1088,11 +818,8 @@ class MainActivity : ComponentActivity() {
                     writeCharacteristic = null
                     notifyCharacteristic = null
                     frameAssembler.clear()
-                    lastRealMetrics = null
-                    if (!mockChargingSample) latestMetrics = null
-                    viewModel.energyTracker.invalidateBmsContinuity()
-                    applyGpsTrackingState()
-                    bleConnected = false
+                                latestMetrics = null
+                                bleConnected = false
                     bleSignalRssi = null
                     bleActivityFlash = false
                     connectedAddress = null
@@ -1247,12 +974,8 @@ class MainActivity : ComponentActivity() {
                 if (!authenticated) return
                 val parsed = parseCellInfo(frame)
                 lastBleDataAtMs = SystemClock.elapsedRealtime()
-                lastRealMetrics = parsed
-                if (!mockChargingSample) {
-                    acceptMetrics(parsed)
-                }
-                applyGpsTrackingState()
-                setStatus(if (mockChargingSample) "已缓存真实电池数据（MOCK显示中）。" else "已更新电池数据。")
+                acceptMetrics(parsed)
+                setStatus("已更新电池数据。")
             }
 
             FRAME_TYPE_SETTINGS -> if (authenticated) setStatus("收到设置帧。")
@@ -1494,206 +1217,29 @@ class MainActivity : ComponentActivity() {
 
     private fun appendChartGap() {
         val previous = chartSamples.lastOrNull() ?: return
-        if (chartRecording && (previous.voltage != null || previous.speedKmh != null)) {
+        if (chartRecording && previous.voltage != null) {
             appendTrendSample(TrendSample(timestampMs = System.currentTimeMillis()))
         }
     }
 
-    private fun currentChartSpeed(): Float? {
-        if (!gpsEnabled || gpsSignalState != GpsSignalState.READY) return null
-        if (!mockChargingSample && (!gpsUpdating || System.currentTimeMillis() - lastGpsUpdateAtMs > GPS_FIX_TIMEOUT_MS)) return null
-        return gpsSpeedKmh?.takeIf { it.isFinite() && it in 0f..GPS_ENERGY_MAX_SPEED_KMH }
-    }
-
     private fun acceptMetrics(metrics: ParsedMetrics) {
         latestMetrics = metrics
-        val nowElapsed = SystemClock.elapsedRealtime()
-        val nowWall = System.currentTimeMillis()
-        viewModel.energyTracker.onBmsSample(
-            currentA = metrics.current,
-            capacityRemainingAh = metrics.capacityRemainingAh,
-            elapsedMs = nowElapsed,
-            wallTimeMs = nowWall
-        )
-        persistTotalEnergy()
         if (chartRecording) {
             appendTrendSample(
                 TrendSample(
-                    timestampMs = nowWall,
+                    timestampMs = System.currentTimeMillis(),
                     voltage = metrics.totalVoltage,
                     current = metrics.current,
                     power = metrics.power,
-                    soc = metrics.soc.toFloat(),
-                    speedKmh = currentChartSpeed()
+                    soc = metrics.soc.toFloat()
                 )
             )
-        }
-    }
-
-    private fun startMockDriving() {
-        persistTotalEnergy(force = true)
-        viewModel.energyBeforeMock = viewModel.energyState
-        appendChartGap()
-        mockChargingSample = true
-        stopGpsUpdates()
-        viewModel.energyTracker.setAccumulateTotal(false)
-        viewModel.energyTracker.resetSession()
-        mockDriveTick = 0
-        lastMockPhase = null
-        mockDriveSoc = 23.0f
-        mockRuntimeSeconds = latestMetrics?.totalRuntimeSeconds ?: 2_963_445L
-        mockGpsSpeedKmhValue = 0f
-        if (!chartRecording) {
-            startChartRecording()
-        }
-        val first = buildMockDrivingMetrics(mockDriveTick++)
-        updateMockGpsState(0)
-        acceptMetrics(first)
-        uiHandler.removeCallbacks(mockDriveTask)
-        uiHandler.post(mockDriveTask)
-        showToast("MOCK行车已启动")
-        setStatus("已启动 MOCK 行车数据。")
-    }
-
-    private fun stopMockDriving() {
-        appendChartGap()
-        mockChargingSample = false
-        lastMockPhase = null
-        uiHandler.removeCallbacks(mockDriveTask)
-        viewModel.energyTracker.resetSession()
-        viewModel.energyTracker.setAccumulateTotal(true)
-        viewModel.energyBeforeMock?.let(viewModel.energyTracker::restoreLastSession)
-        viewModel.energyBeforeMock = null
-        latestMetrics = null
-        if (authenticated && SystemClock.elapsedRealtime() - lastBleDataAtMs < BLE_DATA_TIMEOUT_MS) {
-            lastRealMetrics?.let(::acceptMetrics)
-        }
-        gpsSpeedKmh = null
-        viewModel.energyTracker.invalidateLocation()
-        applyGpsTrackingState(forceRestart = true)
-        recoverBleSessionOnForeground()
-        showToast("MOCK行车已停止")
-        setStatus("已停止 MOCK 行车数据。")
-    }
-
-    private fun mockPhaseName(cycle: Int): String {
-        return when (cycle) {
-            in 0..24 -> "急加速"
-            in 25..78 -> "高速巡航"
-            in 79..95 -> "急减速回收"
-            in 96..128 -> "城区变速"
-            in 129..150 -> "停车等待"
-            else -> "再次重踩"
         }
     }
 
     private fun showToast(message: String) {
         Toast.makeText(this, message, Toast.LENGTH_SHORT).show()
     }
-
-    private fun updateMockGpsState(tick: Int) {
-        if (!gpsEnabled) {
-            gpsSignalState = GpsSignalState.OFF
-            gpsSpeedKmh = null
-            return
-        }
-        val target = when (tick % 180) {
-            in 0..24 -> 12f + (tick % 25) * 2.1f
-            in 25..78 -> 62f + (sin(tick * 0.22f) * 7f).toFloat()
-            in 79..95 -> (45f - (tick - 79) * 2.2f).coerceAtLeast(6f)
-            in 96..128 -> 20f + (sin(tick * 0.35f) * 4f).toFloat()
-            in 129..150 -> if (tick % 7 < 3) 0f else 4f
-            else -> 35f + (sin(tick * 0.29f) * 6f).toFloat()
-        }.coerceAtLeast(0f)
-        mockGpsSpeedKmhValue += (target - mockGpsSpeedKmhValue) * 0.36f
-        gpsSpeedKmh = mockGpsSpeedKmhValue
-        gpsSignalState = GpsSignalState.READY
-        viewModel.energyTracker.onSpeedSample(
-            speedKmh = mockGpsSpeedKmhValue,
-            elapsedMs = SystemClock.elapsedRealtime(),
-            wallTimeMs = System.currentTimeMillis()
-        )
-    }
-
-    private fun buildMockDrivingMetrics(tick: Int): ParsedMetrics {
-        val cycle = tick % 180
-        val current = when (cycle) {
-            in 0..24 -> -(14f + cycle * 2.15f) // 急加速拉到约 65A
-            in 25..78 -> -(56f + (sin(cycle * 0.19f) * 11.5f).toFloat()) // 高负载巡航
-            in 79..95 -> (14f + ((cycle - 79) * 2.25f)) // 强力回收到约 50A
-            in 96..128 -> -(24f + (sin(cycle * 0.33f) * 8.2f).toFloat()) // 城区波动
-            in 129..150 -> (if (cycle % 7 < 2) 0f else -1.5f) // 红灯等待
-            else -> -(42f + (sin(cycle * 0.41f) * 10f).toFloat()) // 再次重踩
-        }
-
-        // 20S ternary pack, nominal around 72V under mixed load.
-        val totalVoltage = (73.2f - (abs(current) * 0.020f) + (if (current > 0f) 0.35f else 0f) +
-            (sin(tick * 0.06f) * 0.12f).toFloat()).coerceIn(71.0f, 75.8f)
-        val power = totalVoltage * current
-
-        val fullChargeAh = 99.82f
-        val deltaSoc = when {
-            current < -1f -> -abs(current) * 0.00018f
-            current > 1f -> current * 0.00012f
-            else -> -0.0002f
-        }
-        mockDriveSoc = (mockDriveSoc + deltaSoc).coerceIn(5f, 99.5f)
-        val remainingAh = (fullChargeAh * (mockDriveSoc / 100f)).coerceAtLeast(0f)
-        mockRuntimeSeconds += 1
-
-        val seriesCount = 20
-        val baseCell = (totalVoltage / seriesCount).coerceIn(3.35f, 3.95f)
-        val cellVoltages = (0 until seriesCount).map { idx ->
-            val ripple = (sin((tick * 0.12f) + (idx * 0.65f)) * 0.0036f).toFloat()
-            (baseCell + ripple).coerceIn(3.30f, 4.05f)
-        }
-        val minV = cellVoltages.minOrNull() ?: baseCell
-        val maxV = cellVoltages.maxOrNull() ?: baseCell
-        val minIdx = cellVoltages.indexOf(minV) + 1
-        val maxIdx = cellVoltages.indexOf(maxV) + 1
-        val avgV = cellVoltages.sum() / cellVoltages.size
-
-        val temp1 = (34f + (abs(current) * 0.09f) + (sin(tick * 0.04f) * 1.2f).toFloat()).coerceIn(28f, 57f)
-        val temp2 = (temp1 + 0.8f + (sin(tick * 0.07f) * 0.8f).toFloat()).coerceIn(28f, 58f)
-        val mosTemp = (38f + (abs(current) * 0.14f) + (sin(tick * 0.05f) * 1.4f).toFloat()).coerceIn(32f, 72f)
-
-        return ParsedMetrics(
-            totalVoltage = totalVoltage,
-            current = current,
-            power = power,
-            soc = mockDriveSoc.toInt(),
-            soh = 99,
-            mosTemperature = mosTemp,
-            temp1 = temp1,
-            temp2 = temp2,
-            temp3 = -200f,
-            temp4 = -200f,
-            temp5 = ((temp1 + temp2) * 0.5f).coerceIn(30f, 60f),
-            balanceCurrent = 0f,
-            capacityRemainingAh = remainingAh,
-            fullChargeCapacityAh = fullChargeAh,
-            cycleCount = 128,
-            totalCycleCapacityAh = 8240.000f,
-            totalRuntimeSeconds = mockRuntimeSeconds,
-            emergencyCountdownSeconds = 0,
-            chargeStatusId = if (current > 0f) 2 else 0,
-            chargingMosEnabled = true,
-            dischargingMosEnabled = true,
-            prechargingEnabled = false,
-            balancingEnabled = abs(maxV - minV) > 0.004f,
-            heatingEnabled = false,
-            enabledCellCount = cellVoltages.size,
-            minCellVoltage = minV,
-            maxCellVoltage = maxV,
-            avgCellVoltage = avgV,
-            deltaCellVoltage = abs(maxV - minV),
-            minCellIndex = minIdx,
-            maxCellIndex = maxIdx,
-            errorsBitmask = 0L,
-            cellVoltages = cellVoltages
-        )
-    }
-
     private fun applySystemBarAppearance() {
         val darkMode = when (themeMode) {
             ThemeMode.DARK -> true
@@ -1705,59 +1251,20 @@ class MainActivity : ComponentActivity() {
         insetsController.isAppearanceLightNavigationBars = !darkMode
     }
 
-    private fun clearTotalEnergy() {
-        viewModel.energyTracker.clearTotal()
-        persistTotalEnergy(force = true)
-        showToast("TOTAL 总计已清除，TRIP A 保持不变")
-    }
-
-    private fun persistTotalEnergy(force: Boolean = false) {
-        if (mockChargingSample && !force) return
-        val now = SystemClock.elapsedRealtime()
-        if (!force && now - lastTotalPersistAtMs < TOTAL_PERSIST_INTERVAL_MS) return
-        val state = viewModel.energyState
-        val editor = prefs.edit()
-            .putFloat(PREF_TOTAL_DISCHARGED_AH, state.totalDischargedAh)
-            .putFloat(PREF_TOTAL_RECOVERED_AH, state.totalRecoveredAh)
-            .putFloat(PREF_TOTAL_DISTANCE_KM, state.totalDistanceKm)
-        if (!mockChargingSample) energyHistory.write(state, editor)
-        editor.apply()
-        lastTotalPersistAtMs = now
-    }
-
     private fun changeBackgroundCollectionEnabled(enabled: Boolean) {
-        if (!enabled) {
-            pendingBackgroundCollectionEnable = false
-            backgroundCollectionEnabled = false
-            prefs.edit().putBoolean(PREF_BACKGROUND_COLLECTION_ENABLED, false).apply()
+        backgroundCollectionEnabled = enabled
+        prefs.edit().putBoolean(PREF_BACKGROUND_COLLECTION_ENABLED, enabled).apply()
+        if (enabled) {
+            if (startBackgroundCollectionService()) {
+                requestNotificationPermissionIfNeeded()
+                recoverBleSessionOnForeground()
+                showToast("后台 BMS 采集已开启")
+            }
+        } else {
             BackgroundCollectionService.stop(this)
-            showToast("后台能耗采集已关闭")
-            return
+            showToast("后台 BMS 采集已关闭")
         }
-        if (!hasFineLocationPermission()) {
-            pendingBackgroundCollectionEnable = true
-            locationPermissionPrompted = true
-            locationPermissionLauncher.launch(locationPermissions())
-            return
-        }
-        finishEnablingBackgroundCollection()
     }
-
-    private fun finishEnablingBackgroundCollection() {
-        backgroundCollectionEnabled = true
-        gpsEnabled = true
-        prefs.edit()
-            .putBoolean(PREF_BACKGROUND_COLLECTION_ENABLED, true)
-            .putBoolean(PREF_GPS_ENABLED, true)
-            .apply()
-        viewModel.energyTracker.setCollecting(true)
-        if (!startBackgroundCollectionService()) return
-        applyGpsTrackingState(forceRestart = true)
-        requestNotificationPermissionIfNeeded()
-        recoverBleSessionOnForeground()
-        showToast("后台能耗采集已开启")
-    }
-
     private fun startBackgroundCollectionService(): Boolean {
         return try {
             BackgroundCollectionService.start(this)
@@ -1765,7 +1272,7 @@ class MainActivity : ComponentActivity() {
         } catch (_: RuntimeException) {
             backgroundCollectionEnabled = false
             prefs.edit().putBoolean(PREF_BACKGROUND_COLLECTION_ENABLED, false).apply()
-            showToast("无法启动后台采集，请检查定位与后台运行权限")
+            showToast("无法启动后台 BMS 采集，请检查通知与后台运行权限")
             false
         }
     }
@@ -1779,91 +1286,6 @@ class MainActivity : ComponentActivity() {
         }
     }
 
-    private fun hasFineLocationPermission(): Boolean {
-        return ContextCompat.checkSelfPermission(this, Manifest.permission.ACCESS_FINE_LOCATION) == PackageManager.PERMISSION_GRANTED
-    }
-
-    private fun locationPermissions(): Array<String> = arrayOf(
-        Manifest.permission.ACCESS_COARSE_LOCATION,
-        Manifest.permission.ACCESS_FINE_LOCATION
-    )
-
-    private fun applyGpsTrackingState(forceRestart: Boolean = false) {
-        if (!appInForeground && !backgroundCollectionEnabled) {
-            stopGpsUpdates()
-            return
-        }
-        if (!gpsEnabled) {
-            stopGpsUpdates()
-            updateGpsSignalState(GpsSignalState.OFF)
-            gpsSpeedKmh = null
-            viewModel.energyTracker.invalidateLocation()
-            return
-        }
-        if (mockChargingSample) {
-            stopGpsUpdates()
-            return
-        }
-        startGpsUpdates(forceRestart)
-    }
-
-    @SuppressLint("MissingPermission")
-    private fun startGpsUpdates(forceRestart: Boolean = false) {
-        if (gpsUpdating) {
-            if (!forceRestart) return
-            stopGpsUpdates()
-        }
-        if (!hasFineLocationPermission()) {
-            if (!locationPermissionPrompted) {
-                locationPermissionPrompted = true
-                locationPermissionLauncher.launch(locationPermissions())
-            } else {
-                updateGpsSignalState(GpsSignalState.OFF)
-                gpsSpeedKmh = null
-            }
-            return
-        }
-        val now = System.currentTimeMillis()
-        lastGpsStartAtMs = now
-        lastGpsUpdateAtMs = now
-        gpsSearchStartedAtMs = now
-        updateGpsSignalState(GpsSignalState.SEARCHING)
-        try {
-            locationManager.requestLocationUpdates(LocationManager.GPS_PROVIDER, 1000L, 0f, gpsListener)
-            gpsUpdating = true
-        } catch (_: RuntimeException) {
-            gpsUpdating = false
-            gpsSpeedKmh = 0f
-            uiHandler.removeCallbacks(gpsRetryTask)
-            uiHandler.postDelayed(gpsRetryTask, GPS_RETRY_DELAY_MS)
-            return
-        }
-        uiHandler.removeCallbacks(gpsTimeoutTask)
-        uiHandler.postDelayed(gpsTimeoutTask, GPS_WATCHDOG_INTERVAL_MS)
-    }
-
-    private fun restartGpsUpdates() {
-        if (!gpsEnabled || mockChargingSample) return
-        stopGpsUpdates()
-        startGpsUpdates()
-    }
-
-    private fun updateGpsSignalState(state: GpsSignalState) {
-        if (state == GpsSignalState.SEARCHING && gpsSignalState != GpsSignalState.SEARCHING) {
-            gpsSearchStartedAtMs = System.currentTimeMillis()
-        }
-        gpsSignalState = state
-    }
-
-    @SuppressLint("MissingPermission")
-    private fun stopGpsUpdates() {
-        uiHandler.removeCallbacks(gpsTimeoutTask)
-        uiHandler.removeCallbacks(gpsRetryTask)
-        if (!gpsUpdating) return
-        gpsUpdating = false
-        locationManager.removeUpdates(gpsListener)
-    }
-
     companion object {
         private const val PREFS_NAME = "jkbms_prefs"
         private const val PREF_LAST_PASSWORD = "pref_last_password"
@@ -1871,9 +1293,6 @@ class MainActivity : ComponentActivity() {
         private const val PREF_LAST_SUCCESS_DEVICE_ADDRESS = "pref_last_success_device_address"
         private const val PREF_USE_APP_FONT = "pref_use_app_font"
         private const val PREF_THEME_MODE = "pref_theme_mode"
-        private const val PREF_SHOW_SPEED_CARD = "pref_show_speed_card"
-        private const val PREF_SHOW_ENERGY_PANEL = "pref_show_energy_panel"
-        private const val PREF_SHOW_MOCK_BUTTON = "pref_show_mock_button"
         private const val PREF_SPLIT_SCREEN_INFO_ONLY = "pref_split_screen_info_only"
         private const val PREF_BACKGROUND_COLLECTION_ENABLED = "pref_background_collection_enabled"
         private const val PREF_GAUGE_ENABLED = "pref_gauge_enabled"
@@ -1881,9 +1300,6 @@ class MainActivity : ComponentActivity() {
         private const val PREF_GAUGE_CURRENT_MAX = "pref_gauge_current_max"
         private const val PREF_GAUGE_POWER_MAX = "pref_gauge_power_max"
         private const val PREF_GAUGE_VOLTAGE_MAX = "pref_gauge_voltage_max"
-        private const val PREF_TOTAL_DISCHARGED_AH = "pref_total_discharged_ah"
-        private const val PREF_TOTAL_RECOVERED_AH = "pref_total_recovered_ah"
-        private const val PREF_TOTAL_DISTANCE_KM = "pref_total_distance_km"
         private const val PREF_CHART_SOURCE = "pref_chart_source"
         private const val PREF_SECOND_CHART_SOURCE = "pref_second_chart_source"
         private const val PREF_SECOND_CHART_ENABLED = "pref_second_chart_enabled"
@@ -1894,24 +1310,13 @@ class MainActivity : ComponentActivity() {
 
         private const val COMMAND_CELL_INFO = 0x96
         private const val COMMAND_DEVICE_INFO = 0x97
-        private const val PREF_GPS_ENABLED = "pref_gps_enabled"
         private const val BLE_DATA_TIMEOUT_MS = BleRecoveryPolicy.DATA_TIMEOUT_MS
         private const val BLE_WATCHDOG_INTERVAL_MS = 1_000L
         private const val BLE_RECONNECT_DELAY_MS = 1_500L
         private const val BLE_FOREGROUND_RECOVERY_DEBOUNCE_MS = 500L
         private const val CELL_POLL_INTERVAL_MS = 500L
         private const val CELL_REQUEST_TIMEOUT_MS = 1_500L
-        private const val GPS_FIX_TIMEOUT_MS = 5_000L
-        private const val GPS_WATCHDOG_INTERVAL_MS = 1_500L
-        private const val GPS_RETRY_DELAY_MS = 1_500L
-        private const val GPS_RESUME_RESTART_DEBOUNCE_MS = 1_000L
-        private const val GPS_ENERGY_MAX_ACCURACY_M = 60f
-        private const val GPS_ENERGY_MAX_SPEED_ACCURACY_MPS = 5f
-        private const val GPS_ENERGY_MAX_FIX_AGE_MS = 2_500L
-        private const val GPS_FIX_FUTURE_TOLERANCE_MS = 500L
-        private const val GPS_ENERGY_MAX_SPEED_KMH = 200f
         private const val MAX_CHART_SAMPLES = 7_200
-        private const val TOTAL_PERSIST_INTERVAL_MS = 5_000L
 
         private val JK_SERVICE_UUID: UUID = UUID.fromString("0000ffe0-0000-1000-8000-00805f9b34fb")
         private val JK_CHARACTERISTIC_UUID: UUID = UUID.fromString("0000ffe1-0000-1000-8000-00805f9b34fb")

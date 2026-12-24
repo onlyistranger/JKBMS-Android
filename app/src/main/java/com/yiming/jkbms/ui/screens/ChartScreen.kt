@@ -140,7 +140,7 @@ private fun MetricChart(
             Box(Modifier.fillMaxWidth().height(if (compact) 170.dp else 290.dp), contentAlignment = Alignment.Center) {
                 if (values.size < 2) {
                     Text(
-                        if (source == ChartMetricSource.SPEED) "开启 GPS 后自动记录有效速度" else "连接 BMS 后自动录制曲线",
+                        "连接 BMS 后自动录制曲线",
                         style = MaterialTheme.typography.bodySmall
                     )
                 } else {
@@ -150,7 +150,7 @@ private fun MetricChart(
                         unit = source.unit,
                         color = color,
                         modifier = Modifier.fillMaxSize(),
-                        decimals = if (source == ChartMetricSource.SOC || source == ChartMetricSource.SPEED) 1 else 2
+                        decimals = if (source == ChartMetricSource.SOC) 1 else 2
                     )
                 }
             }
@@ -163,7 +163,6 @@ private fun valueFromSource(sample: TrendSample, source: ChartMetricSource): Flo
     ChartMetricSource.CURRENT -> sample.current
     ChartMetricSource.POWER -> sample.power
     ChartMetricSource.SOC -> sample.soc
-    ChartMetricSource.SPEED -> sample.speedKmh
 }
 
 private fun sourceColor(source: ChartMetricSource): Color = when (source) {
@@ -171,7 +170,6 @@ private fun sourceColor(source: ChartMetricSource): Color = when (source) {
     ChartMetricSource.CURRENT -> Color(0xFF26C6DA)
     ChartMetricSource.POWER -> Color(0xFFFFB74D)
     ChartMetricSource.SOC -> Color(0xFF66BB6A)
-    ChartMetricSource.SPEED -> Color(0xFFBA68C8)
 }
 
 private fun fmt(v: Float?): String = if (v == null || !v.isFinite()) "-" else String.format(Locale.US, "%.2f", v)
