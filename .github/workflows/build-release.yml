@@ -63,6 +63,20 @@ jobs:
           chmod +x ./gradlew
           ./gradlew --no-daemon --stacktrace :app:assembleRelease
 
+      - name: Normalize release APK filename
+        shell: bash
+        run: |
+          apk_dir="app/build/outputs/apk/release"
+          if [ ! -f "$apk_dir/app-release.apk" ]; then
+            if [ -f "$apk_dir/app-release-unsigned.apk" ]; then
+              cp "$apk_dir/app-release-unsigned.apk" "$apk_dir/app-release.apk"
+            else
+              echo "No release APK was produced in $apk_dir" >&2
+              find "$apk_dir" -maxdepth 1 -type f -print >&2 || true
+              exit 1
+            fi
+          fi
+
       - name: Create checksum
         shell: bash
         run: |
