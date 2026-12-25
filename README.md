@@ -73,6 +73,8 @@ macOS 或 Linux 下使用 `./gradlew`。Debug 包输出到 `app/build/outputs/ap
 
 正式构建需要在本地或 CI 中设置 `JKBMS_KEYSTORE_PATH`、`JKBMS_KEYSTORE_PASSWORD`、`JKBMS_KEY_ALIAS` 和 `JKBMS_KEY_PASSWORD` 四个环境变量，然后运行 `assembleRelease`。密钥和密码无需写进项目。未提供签名配置时，Gradle 生成的是未签名 Release 包；用于下载的正式签名包同时放在 `app/release/app-release.apk` 和 GitHub Release 中。
 
+仓库内置了 GitHub Actions 工作流。推送到 `main` 或 `codex/**` 分支、手动运行工作流时会编译 Release APK 并保留构建产物。推送形如 `v1.3.2` 的标签时，工作流还会自动创建 GitHub Release，上传 APK 和 SHA-256 校验文件。若仓库配置了 `JKBMS_KEYSTORE_BASE64`、`JKBMS_KEYSTORE_PASSWORD`、`JKBMS_KEY_ALIAS` 和 `JKBMS_KEY_PASSWORD` secrets，CI 会使用它们生成签名包；没有这些 secrets 时仍会生成可用于测试的未签名 Release 包。
+
 要修改代码，可以先从 [MainActivity.kt](app/src/main/java/com/yiming/jkbms/MainActivity.kt) 看蓝牙、GPS 和页面的衔接，再看 [EnergyTracker.kt](app/src/main/java/com/yiming/jkbms/model/EnergyTracker.kt) 中的行程与积分逻辑。[BleRecoveryPolicy.kt](app/src/main/java/com/yiming/jkbms/model/BleRecoveryPolicy.kt) 负责判断连接是否超时，[EnergyHistoryStore.kt](app/src/main/java/com/yiming/jkbms/model/EnergyHistoryStore.kt) 负责保存上次能效。界面在 `ui/screens`，ECharts 的桥接组件在 `ui/components/EChartsLine.kt`，网页和脚本在 `app/src/main/assets/echarts`。
 
 遇到问题欢迎[提交 Issue](https://github.com/mazemingw/JKBMS-Android/issues)。尽量附上手机与系统版本、保护板型号，以及出现问题前后的操作，这样更容易定位。
